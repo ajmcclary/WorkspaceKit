@@ -5,6 +5,10 @@ typealias size_t = Int
 
 /// High-performance path search index using C implementation for binary search
 /// Optimized for >1k files with O(log n + k*m) search complexity
+///
+/// Available from macOS 15.4, above the package's macOS 15 floor: the
+/// `isolated deinit` below needs the 15.4 runtime on an actor.
+@available(macOS 15.4, *)
 public actor PathSearchIndex {
     // MARK: - Types
     

@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.3
 import PackageDescription
 
 // Workspace-standard Swift 6 settings. Every Swift target and test target in
@@ -43,8 +43,15 @@ let package = Package(
     // here — it reports "Build complete!" while emitting macOS objects
     // (LC_BUILD_VERSION platform 1). Only xcodebuild with an iOS destination
     // actually cross-compiles.
+    //
+    // The macOS floor is 15: `Synchronization.Mutex` (WorkspaceIgnore,
+    // WorkspaceFileSystem) needs macOS 15. One public type needs more —
+    // `PathSearchIndex` is an actor with an `isolated deinit`, which needs the
+    // macOS 15.4 runtime, so that type alone is `@available(macOS 15.4, *)`.
+    // (`FileSystemServiceWorkspaceWatcher` also has an `isolated deinit`, but it
+    // is `@MainActor`-isolated, and main-actor isolated deinits back-deploy.)
     platforms: [
-        .macOS("27.0")
+        .macOS(.v15)
     ],
     products: [
         .library(name: "WorkspaceKit", targets: ["WorkspaceKit", "WorkspaceIgnore", "WorkspacePathsCore", "WorkspacePathLookup", "WorkspaceSearch", "WorkspaceFileSystem", "WorkspaceKitCSupport"])

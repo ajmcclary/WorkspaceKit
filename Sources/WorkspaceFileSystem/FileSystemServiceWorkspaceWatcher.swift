@@ -41,7 +41,8 @@ public final class FileSystemServiceWorkspaceWatcher: WorkspaceFileWatching {
 	/// which for an abandoned watcher may be never.
 	///
 	/// `isolated deinit` is required because the stored property is
-	/// `@MainActor`-isolated; it is available at this package's macOS 27 floor.
+	/// `@MainActor`-isolated. A main-actor isolated deinit back-deploys, so it
+	/// is available at this package's macOS 15 floor.
 	isolated deinit {
 		forwardingTask?.cancel()
 	}

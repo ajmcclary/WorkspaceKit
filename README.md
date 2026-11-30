@@ -72,9 +72,9 @@ Out of scope: third-party charset detection backends (inject one through
 
 ```swift
 dependencies: [
-    // 0.1.0-beta.16 is a prerelease identifier — SwiftPM only resolves
+    // 0.1.0-beta.17 is a prerelease identifier — SwiftPM only resolves
     // prerelease tags when the lower bound itself names one.
-    .package(url: "https://github.com/ajmcclary/WorkspaceKit.git", .upToNextMinor(from: "0.1.0-beta.16"))
+    .package(url: "https://github.com/ajmcclary/WorkspaceKit.git", .upToNextMinor(from: "0.1.0-beta.17"))
 ]
 ```
 
@@ -134,8 +134,10 @@ func watch(_ root: URL) async throws {
 
 ## Requirements
 
-- Swift tools 6.0; every Swift target builds in Swift 6 language mode with strict concurrency.
-- **macOS 27 only.** `FileSystemService` in the `WorkspaceFileSystem` module uses the FSEvents C
+- Swift tools 6.3; every Swift target builds in Swift 6 language mode with strict concurrency.
+- **macOS 15 or later.** `PathSearchIndex` alone needs macOS 15.4 (`@available(macOS 15.4, *)`):
+  it is an actor with an isolated deinit.
+- **macOS only.** `FileSystemService` in the `WorkspaceFileSystem` module uses the FSEvents C
   API unconditionally, and FSEvents does not exist on iOS, so the library product cannot be built
   for iOS (`xcodebuild -destination 'generic/platform=iOS'` fails with "cannot find type
   'FSEventStreamRef' in scope"). Supporting iOS would first require platform-gating

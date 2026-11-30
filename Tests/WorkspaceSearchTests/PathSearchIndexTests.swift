@@ -2,6 +2,7 @@ import XCTest
 @testable import WorkspaceSearch
 import WorkspaceKitCSupport
 
+@available(macOS 15.4, *)
 final class PathSearchIndexTests: XCTestCase {
     
     // MARK: - Test Data
@@ -394,6 +395,7 @@ final class PathSearchIndexTests: XCTestCase {
 
 // MARK: - Test Helpers
 
+@available(macOS 15.4, *)
 extension PathSearchIndexTests {
     func assertPathsContain(_ results: [PathSearchIndex.Candidate], paths: [String]) {
         let resultPaths = Set(results.map { $0.path })
