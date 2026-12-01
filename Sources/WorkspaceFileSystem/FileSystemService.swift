@@ -2211,7 +2211,10 @@ public actor FileSystemService {
 			CFStringGetCString(source, buffer.baseAddress, buffer.count, utf8Encoding)
 		}
 		if copiedUTF8 {
-			return String(cString: utf8Buffer)
+			guard let terminator = utf8Buffer.firstIndex(of: 0) else {
+				preconditionFailure("input of String.init(cString:) must be null-terminated")
+			}
+			return String(decoding: utf8Buffer[..<terminator].map { UInt8(bitPattern: $0) }, as: UTF8.self)
 		}
 
 		var utf16Buffer = [UniChar](repeating: 0, count: length)
@@ -6751,7 +6754,7 @@ public func detectEncodingForInitialChunk(initialData: Data) throws -> String.En
 
 // MARK: - FileManager extension
 public extension FileManager {
-	public func isFolder(atPath path: String) -> Bool {
+	func isFolder(atPath path: String) -> Bool {
 		var isDir: ObjCBool = false
 		self.fileExists(atPath: path, isDirectory: &isDir)
 		return isDir.boolValue
@@ -6760,7 +6763,7 @@ public extension FileManager {
 
 // MARK: - URL extension
 public extension URL {
-	public func relativePath(from base: URL) -> String {
+	func relativePath(from base: URL) -> String {
 		// Delegates to the authoritative boundary-safe helper. The former explicit
 		// `basePath == "/"` branch is redundant with RelativePath's trailing-slash rule.
 		RelativePath.from(absolutePath: self.path, rootPath: base.path)
@@ -6826,14 +6829,14 @@ private func detectEncodingFull(_ data: Data, detector: any WorkspaceCharsetDete
 
 public extension FileSystemService {
 	/// Physical directory identity (stable for cycle checks).
-	public struct DirID: Hashable, Sendable {
+	struct DirID: Hashable, Sendable {
 		public let dev: UInt64
 		public let ino: UInt64
 	}
 	
 	/// `stat()` follows symlinks → this returns the target directory identity.
 	@inline(__always)
-	public static func dirID(followingSymlinksAtPath path: String) -> DirID? {
+	static func dirID(followingSymlinksAtPath path: String) -> DirID? {
 		var st = stat()
 		guard stat(path, &st) == 0 else { return nil }
 		return DirID(dev: UInt64(st.st_dev), ino: UInt64(st.st_ino))
@@ -6841,7 +6844,7 @@ public extension FileSystemService {
 	
 	/// Canonicalize a path via `realpath()`. Returns nil on ELOOP, missing targets, etc.
 	@inline(__always)
-	public static func realpathString(_ path: String) -> String? {
+	static func realpathString(_ path: String) -> String? {
 		return path.withCString { cPath in
 			guard let resolved = realpath(cPath, nil) else { return nil }
 			defer { free(resolved) }
@@ -6851,7 +6854,7 @@ public extension FileSystemService {
 	
 	/// Static version so off-actor code can do the same boundary check.
 	@inline(__always)
-	public static func hasDirectoryPrefix(_ path: String, _ base: String) -> Bool {
+	static func hasDirectoryPrefix(_ path: String, _ base: String) -> Bool {
 		guard path.hasPrefix(base) else { return false }
 		if path.count == base.count { return true }
 		let idx = path.index(path.startIndex, offsetBy: base.count)

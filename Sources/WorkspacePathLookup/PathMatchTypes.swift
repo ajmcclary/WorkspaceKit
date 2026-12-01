@@ -225,7 +225,7 @@ public struct PathMatchSnapshot: Sendable {
 }
 
 public extension PathMatchSnapshot {
-    public func canonical(_ s: String) -> String {
+    func canonical(_ s: String) -> String {
         PathMatchIndexes.canonical(s, caseSensitive: caseSensitive)
     }
 }
