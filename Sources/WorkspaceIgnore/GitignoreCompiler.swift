@@ -86,7 +86,10 @@ public enum IgnoreDebugMetricsRecorder {
 	private static let dumpEnabledDefaultsKey = "RepoPromptIgnoreMetricsDumpEnabled"
 	private static let dumpOutputFileName = "ignore-metrics.jsonl"
 
-	public static let isRecordingEnabled: Bool = {
+	/// Process-wide switch, read once from the environment or user defaults.
+	/// Counters recorded while it is on go to the shared store that
+	/// `snapshot()` and `reset()` read.
+	public static let isGloballyEnabled: Bool = {
 		let environment = ProcessInfo.processInfo.environment
 		if isTruthy(environment[enabledEnvironmentKey])
 			|| isTruthy(environment[replayBenchmarkVerboseEnvironmentKey])
@@ -96,6 +99,36 @@ public enum IgnoreDebugMetricsRecorder {
 		return UserDefaults.standard.bool(forKey: enabledDefaultsKey)
 			|| UserDefaults.standard.bool(forKey: dumpEnabledDefaultsKey)
 	}()
+
+	/// The sink bound by `withRecording(into:_:)` for the current task, if any.
+	@TaskLocal private static var taskSink: IgnoreDebugMetricsSink?
+
+	/// True when the process-wide switch is on, or when the current task runs
+	/// inside `withRecording(into:_:)`.
+	public static var isRecordingEnabled: Bool {
+		isGloballyEnabled || taskSink != nil
+	}
+
+	/// Records every metric produced by `body`, and by the child tasks and
+	/// actor calls it awaits, into `sink`. The binding is task-local, so it
+	/// does not reach work running in other tasks (for example a parallel
+	/// test) and ends when `body` returns. Unstructured `Task.detached`
+	/// work started inside `body` is not recorded.
+	public static func withRecording<T>(
+		into sink: IgnoreDebugMetricsSink,
+		_ body: () throws -> T
+	) rethrows -> T {
+		try $taskSink.withValue(sink, operation: body)
+	}
+
+	/// Async form of `withRecording(into:_:)`.
+	public static func withRecording<T>(
+		into sink: IgnoreDebugMetricsSink,
+		isolation: isolated (any Actor)? = #isolation,
+		_ body: () async throws -> T
+	) async rethrows -> T {
+		try await $taskSink.withValue(sink, operation: body, isolation: isolation)
+	}
 
 	public static func reset() {
 		storage.withLock { $0 = IgnoreDebugMetrics() }
@@ -317,7 +350,33 @@ public enum IgnoreDebugMetricsRecorder {
 	}
 
 	private static func mutate(_ body: (inout IgnoreDebugMetrics) -> Void) {
-		guard isRecordingEnabled else { return }
+		if let sink = taskSink {
+			sink.mutate(body)
+		}
+		if isGloballyEnabled {
+			storage.withLock { body(&$0) }
+		}
+	}
+}
+
+/// A private set of ignore debug counters. Bind one with
+/// `IgnoreDebugMetricsRecorder.withRecording(into:_:)` to record the metrics
+/// of one piece of work, such as a single test, without turning on the
+/// process-wide switch.
+public final class IgnoreDebugMetricsSink: Sendable {
+	private let storage = Mutex(IgnoreDebugMetrics())
+
+	public init() {}
+
+	public func snapshot() -> IgnoreDebugMetrics {
+		storage.withLock { $0 }
+	}
+
+	public func reset() {
+		storage.withLock { $0 = IgnoreDebugMetrics() }
+	}
+
+	fileprivate func mutate(_ body: (inout IgnoreDebugMetrics) -> Void) {
 		storage.withLock { body(&$0) }
 	}
 }

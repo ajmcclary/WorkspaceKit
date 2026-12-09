@@ -395,37 +395,37 @@ final class HierarchicalIgnoreEvaluatorTests: XCTestCase {
 
 	#if DEBUG
 	func testDebugMetricsCaptureHierarchicalLookupCacheAndLocking() async throws {
-		throw XCTSkip("Pre-existing failure imported with the ignore-stack move: fails identically in RepoPrompt (main, 2026-07-15) — IgnoreDebugMetricsRecorder.isRecordingEnabled is env/defaults-gated and off in test runs.")
-		IgnoreDebugMetricsRecorder.reset()
+		let sink = IgnoreDebugMetricsSink()
+		try await IgnoreDebugMetricsRecorder.withRecording(into: sink) {
+			let rootRules = IgnoreRules()
+			rootRules.addIgnoreFile(content: "/Temp/\n!/Temp/Tracked/TrackedIgnoredFile.txt", priority: 1)
 
-		let rootRules = IgnoreRules()
-		rootRules.addIgnoreFile(content: "/Temp/\n!/Temp/Tracked/TrackedIgnoredFile.txt", priority: 1)
+			let srcRules = rootRules.clone()
+			srcRules.addIgnoreFile(content: "*.log", priority: 2, directoryPath: "src")
 
-		let srcRules = rootRules.clone()
-		srcRules.addIgnoreFile(content: "*.log", priority: 2, directoryPath: "src")
+			let provider = CachedRulesProvider(
+				cache: ["src": srcRules],
+				rootRules: rootRules,
+				fallbackProvider: { _ in
+					let fallbackRules = rootRules.clone()
+					fallbackRules.addIgnoreFile(content: "*.fallback", priority: 3)
+					return fallbackRules
+				}
+			)
+			let evaluator = HierarchicalIgnoreEvaluator(rulesProvider: provider)
 
-		let provider = CachedRulesProvider(
-			cache: ["src": srcRules],
-			rootRules: rootRules,
-			fallbackProvider: { _ in
-				let fallbackRules = rootRules.clone()
-				fallbackRules.addIgnoreFile(content: "*.fallback", priority: 3)
-				return fallbackRules
-			}
-		)
-		let evaluator = HierarchicalIgnoreEvaluator(rulesProvider: provider)
+			let trackedFileIgnored = try await evaluator.isIgnored(
+				relativePath: "Temp/Tracked/TrackedIgnoredFile.txt",
+				isDirectory: false
+			)
+			let srcLogIgnored = try await evaluator.isIgnored(relativePath: "src/debug.log", isDirectory: false)
+			let fallbackIgnored = try await evaluator.isIgnored(relativePath: "other/file.fallback", isDirectory: false)
+			XCTAssertFalse(trackedFileIgnored)
+			XCTAssertTrue(srcLogIgnored)
+			XCTAssertTrue(fallbackIgnored)
+		}
 
-		let trackedFileIgnored = try await evaluator.isIgnored(
-			relativePath: "Temp/Tracked/TrackedIgnoredFile.txt",
-			isDirectory: false
-		)
-		let srcLogIgnored = try await evaluator.isIgnored(relativePath: "src/debug.log", isDirectory: false)
-		let fallbackIgnored = try await evaluator.isIgnored(relativePath: "other/file.fallback", isDirectory: false)
-		XCTAssertFalse(trackedFileIgnored)
-		XCTAssertTrue(srcLogIgnored)
-		XCTAssertTrue(fallbackIgnored)
-
-		let metrics = IgnoreDebugMetricsRecorder.snapshot()
+		let metrics = sink.snapshot()
 		XCTAssertGreaterThan(metrics.hierarchicalComponentEvaluationCount, 0)
 		XCTAssertGreaterThan(metrics.hierarchicalRulesLookupCount, 0)
 		XCTAssertGreaterThan(metrics.hierarchicalRulesCacheHitCount, 0)

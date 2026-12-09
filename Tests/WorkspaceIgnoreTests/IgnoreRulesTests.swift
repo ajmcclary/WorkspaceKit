@@ -332,24 +332,24 @@ final class IgnoreRulesTests: XCTestCase {
 
 	#if DEBUG
 	func testDebugMetricsExposePrefixCacheTraversalContinues() throws {
-		throw XCTSkip("Pre-existing failure imported with the ignore-stack move: fails identically in RepoPrompt (main, 2026-07-15) — IgnoreDebugMetricsRecorder.isRecordingEnabled is env/defaults-gated and off in test runs.")
-		IgnoreDebugMetricsRecorder.reset()
+		let sink = IgnoreDebugMetricsSink()
+		IgnoreDebugMetricsRecorder.withRecording(into: sink) {
+			var cacheStore = IgnoreCacheStore()
+			let rules = IgnoreRules()
+			rules.addIgnoreFile(content: """
+			temp-*/
+			!temp-*/important.txt
+			logs/**
+			!logs/**/keep.txt
+			""", priority: 1)
 
-		var cacheStore = IgnoreCacheStore()
-		let rules = IgnoreRules()
-		rules.addIgnoreFile(content: """
-		temp-*/
-		!temp-*/important.txt
-		logs/**
-		!logs/**/keep.txt
-		""", priority: 1)
+			XCTAssertFalse(cacheStore.isIgnoredPrefixCheck(relativePath: "temp-123/important.txt", ignoreRules: rules))
+			XCTAssertFalse(cacheStore.isIgnoredPrefixCheck(relativePath: "temp-123/important.txt", ignoreRules: rules))
+			XCTAssertFalse(cacheStore.isIgnoredPrefixCheck(relativePath: "logs/a/b/keep.txt", ignoreRules: rules))
+			XCTAssertTrue(cacheStore.isIgnoredPrefixCheck(relativePath: "logs/a/b/drop.txt", ignoreRules: rules))
+		}
 
-		XCTAssertFalse(cacheStore.isIgnoredPrefixCheck(relativePath: "temp-123/important.txt", ignoreRules: rules))
-		XCTAssertFalse(cacheStore.isIgnoredPrefixCheck(relativePath: "temp-123/important.txt", ignoreRules: rules))
-		XCTAssertFalse(cacheStore.isIgnoredPrefixCheck(relativePath: "logs/a/b/keep.txt", ignoreRules: rules))
-		XCTAssertTrue(cacheStore.isIgnoredPrefixCheck(relativePath: "logs/a/b/drop.txt", ignoreRules: rules))
-
-		let metrics = IgnoreDebugMetricsRecorder.snapshot()
+		let metrics = sink.snapshot()
 		XCTAssertGreaterThan(metrics.prefixCacheMissCount, 0)
 		XCTAssertGreaterThan(metrics.prefixCacheHitCount, 0)
 		XCTAssertGreaterThan(metrics.prefixCacheTraversalContinueCount, 0)
@@ -361,53 +361,53 @@ final class IgnoreRulesTests: XCTestCase {
 	}
 
 	func testDebugMetricsExposeSnapshotLocalCacheHitsAndMisses() throws {
-		throw XCTSkip("Pre-existing failure imported with the ignore-stack move: fails identically in RepoPrompt (main, 2026-07-15) — IgnoreDebugMetricsRecorder.isRecordingEnabled is env/defaults-gated and off in test runs.")
-		IgnoreDebugMetricsRecorder.reset()
+		let sink = IgnoreDebugMetricsSink()
+		IgnoreDebugMetricsRecorder.withRecording(into: sink) {
+			let rules = IgnoreRules()
+			rules.addIgnoreFile(content: "*.tmp", priority: 1)
+			let snapshot = rules.snapshot()
+			var localCache: [IgnoreCacheStore.PathKey: Bool] = [:]
+			let components = "cache/file.tmp".split(separator: "/")
 
-		let rules = IgnoreRules()
-		rules.addIgnoreFile(content: "*.tmp", priority: 1)
-		let snapshot = rules.snapshot()
-		var localCache: [IgnoreCacheStore.PathKey: Bool] = [:]
-		let components = "cache/file.tmp".split(separator: "/")
+			XCTAssertTrue(IgnoreCacheStore.isIgnored(
+				components: components,
+				isDirectory: false,
+				ignoreRules: snapshot,
+				localCache: &localCache
+			))
+			XCTAssertTrue(IgnoreCacheStore.isIgnored(
+				components: components,
+				isDirectory: false,
+				ignoreRules: snapshot,
+				localCache: &localCache
+			))
+		}
 
-		XCTAssertTrue(IgnoreCacheStore.isIgnored(
-			components: components,
-			isDirectory: false,
-			ignoreRules: snapshot,
-			localCache: &localCache
-		))
-		XCTAssertTrue(IgnoreCacheStore.isIgnored(
-			components: components,
-			isDirectory: false,
-			ignoreRules: snapshot,
-			localCache: &localCache
-		))
-
-		let metrics = IgnoreDebugMetricsRecorder.snapshot()
+		let metrics = sink.snapshot()
 		XCTAssertGreaterThan(metrics.snapshotIgnoreLocalCacheMissCount, 0)
 		XCTAssertGreaterThan(metrics.snapshotIgnoreLocalCacheHitCount, 0)
 	}
 
 	func testDebugMetricsExposeReadOnlyBaseCacheHits() throws {
-		throw XCTSkip("Pre-existing failure imported with the ignore-stack move: fails identically in RepoPrompt (main, 2026-07-15) — IgnoreDebugMetricsRecorder.isRecordingEnabled is env/defaults-gated and off in test runs.")
-		IgnoreDebugMetricsRecorder.reset()
+		let sink = IgnoreDebugMetricsSink()
+		IgnoreDebugMetricsRecorder.withRecording(into: sink) {
+			let rules = IgnoreRules()
+			rules.addIgnoreFile(content: "*.tmp", priority: 1)
+			let components = "cached/file.tmp".split(separator: "/")
+			let key = IgnoreCacheStore.PathKey(path: "cached/file.tmp", isDirectory: false)
+			let readOnlyBase = [key: true]
+			var localCache: [IgnoreCacheStore.PathKey: Bool] = [:]
 
-		let rules = IgnoreRules()
-		rules.addIgnoreFile(content: "*.tmp", priority: 1)
-		let components = "cached/file.tmp".split(separator: "/")
-		let key = IgnoreCacheStore.PathKey(path: "cached/file.tmp", isDirectory: false)
-		let readOnlyBase = [key: true]
-		var localCache: [IgnoreCacheStore.PathKey: Bool] = [:]
+			XCTAssertTrue(IgnoreCacheStore.isIgnored(
+				components: components,
+				isDirectory: false,
+				readOnlyBase: readOnlyBase,
+				localCache: &localCache,
+				ignoreRules: rules
+			))
+		}
 
-		XCTAssertTrue(IgnoreCacheStore.isIgnored(
-			components: components,
-			isDirectory: false,
-			readOnlyBase: readOnlyBase,
-			localCache: &localCache,
-			ignoreRules: rules
-		))
-
-		let metrics = IgnoreDebugMetricsRecorder.snapshot()
+		let metrics = sink.snapshot()
 		XCTAssertGreaterThan(metrics.snapshotIgnoreReadOnlyBaseHitCount, 0)
 	}
 	#endif
