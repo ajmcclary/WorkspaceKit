@@ -398,6 +398,14 @@ public struct GitPattern: Sendable {
 	/// Leading-slash patterns and slash-containing patterns match from that scoped root.
 	public let absolute: Bool
 
+	/// If true, the pattern also matches when one of the path's *ancestors*
+	/// matches it, the way a slash-free pattern in the root ignore file does
+	/// (`vendor` ignores `vendor/a.txt` because it matches `vendor`). Set for
+	/// a slash-free pattern in a nested ignore file, which is compiled to the
+	/// anchored `<dir>/**/<pattern>` and so would otherwise match only the
+	/// path itself.
+	public let matchesAncestors: Bool
+
 	/// Conservative metadata used to avoid full wildcard matching when a path
 	/// cannot possibly match this pattern.
 	public let prefilter: GitPatternPrefilter
@@ -828,6 +836,20 @@ public struct CompiledIgnoreRules: Sendable {
 		if matchesTrailingDoubleStarBase(path: path, components: components, isDirectory: isDirectory, pat: pat) {
 			return true
 		}
+		if pat.matchesAncestors {
+			// A nested slash-free pattern matches its basename at any depth
+			// below the ignore file, ancestors of the path included, exactly as
+			// a root slash-free pattern does. Without this, `!vendor` in
+			// `app/.gitignore` matched `app/vendor` but not `app/vendor/a.txt`,
+			// and a root `vendor` (which does match the ancestor) won.
+			for i in 0..<components.count {
+				let candidate = Array(components[0...i])
+				if matchesScopedPattern(path: candidate.joined(separator: "/"), components: candidate, pattern: pat.pattern, absolute: pat.absolute) {
+					return true
+				}
+			}
+			return false
+		}
 		return matchesScopedPattern(path: path, components: components, pattern: pat.pattern, absolute: pat.absolute)
 	}
 
@@ -932,6 +954,7 @@ public final class GitignoreCompiler {
 					let prefix = escapedGlobLiteral(directoryPath.hasSuffix("/") ? String(directoryPath.dropLast()) : directoryPath)
 					var adjustedPattern = patternStr
 					var absolute = anchoredToIgnoreFileDirectory
+					var scopedSlashFree = false
 					var prefilter = makePrefilter(
 						pattern: patternStr,
 						directoryOnly: directoryOnly,
@@ -954,6 +977,7 @@ public final class GitignoreCompiler {
 							// condition.
 							adjustedPattern = "\(prefix)/**/\(patternStr)"
 							absolute = true
+							scopedSlashFree = true
 						}
 					}
 
@@ -964,6 +988,7 @@ public final class GitignoreCompiler {
 						isNegation: negated,
 						directoryOnly: directoryOnly,
 						absolute: absolute,
+						matchesAncestors: scopedSlashFree,
 						prefilter: prefilter
 					)
 					patterns.append(pat)
