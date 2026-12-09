@@ -121,13 +121,13 @@ public enum IgnoreDebugMetricsRecorder {
 		try $taskSink.withValue(sink, operation: body)
 	}
 
-	/// Async form of `withRecording(into:_:)`.
-	public static func withRecording<T>(
+	/// Async form of `withRecording(into:_:)`. `body` runs on the caller's
+	/// executor, as `TaskLocal.withValue` does.
+	public nonisolated(nonsending) static func withRecording<T>(
 		into sink: IgnoreDebugMetricsSink,
-		isolation: isolated (any Actor)? = #isolation,
-		_ body: () async throws -> T
+		_ body: nonisolated(nonsending) () async throws -> T
 	) async rethrows -> T {
-		try await $taskSink.withValue(sink, operation: body, isolation: isolation)
+		try await $taskSink.withValue(sink, operation: body)
 	}
 
 	public static func reset() {
