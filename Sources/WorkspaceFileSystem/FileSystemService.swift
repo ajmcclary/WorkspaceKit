@@ -2689,6 +2689,14 @@ public actor FileSystemService {
 		if !enableHierarchicalIgnores {
 			hierarchicalMode = .noOp
 		} else {
+			// When the parent is ignored, the hierarchical evaluator has locked onto the rules
+			// of its first ignored ancestor, so no ignore file below that ancestor can change
+			// the outcome. Building the rules chain here would list every directory down to
+			// the parent to look for those files. Leave the leaf to the full hierarchical
+			// check instead, which stops at the ignored ancestor and gives the same answer.
+			if await isIgnoredHierarchicalDir(parent) {
+				return EventRegularFileParentIgnoreState(hierarchicalMode: .unsupported, prefixMode: prefixMode)
+			}
 			do {
 				_ = try await ensureRulesChain(for: parent)
 				guard let rulesByDirectory = cachedRulesByDirectoryForParent(parent),
