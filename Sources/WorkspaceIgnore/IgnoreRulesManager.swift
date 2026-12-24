@@ -103,8 +103,14 @@ public enum IgnoreSettingsDefaults {
 	}
 }
 
-/// A lightweight manager that builds `IgnoreRules` on demand, with no caching.
+/// Reads ignore files from disk and builds rules from them.
+///
+/// ``getIgnoreRules(for:respectGitignore:respectRepoIgnore:respectCursorignore:)``
+/// rereads its files on every call. ``compiledIgnoreFile(at:)`` caches its
+/// results. Neither one looks for ignore files in subdirectories: layer those
+/// yourself with ``IgnoreRules/addIgnoreFile(content:priority:directoryPath:)``.
 public actor IgnoreRulesManager {
+	/// The only instance; the initializer is private.
 	public static let shared = IgnoreRulesManager()
 
 	#if DEBUG
@@ -155,7 +161,25 @@ public actor IgnoreRulesManager {
 			changeSeconds: changed.tv_sec, changeNanoseconds: changed.tv_nsec)
 	}
 
-	/// Loads .gitignore and/or .repo_ignore content from disk, merges them into a single IgnoreRules.
+	/// Loads the ignore files directly inside `path` and merges them into a single IgnoreRules.
+	///
+	/// From lowest to highest precedence, the layers are the built-in defaults,
+	/// `.gitignore`, the global ignore defaults, `.repo_ignore` and
+	/// `.cursorignore`. The global defaults come from
+	/// ``IgnoreSettingsDefaults/resolvedGlobalIgnoreDefaults(defaults:)``, which
+	/// can write to `UserDefaults.standard`.
+	///
+	/// - Parameters:
+	///   - path: The file-system path of the root directory. Query the result
+	///     with paths relative to this directory.
+	///   - respectGitignore: Whether to read `.gitignore`.
+	///   - respectRepoIgnore: Whether to read `.repo_ignore`.
+	///   - respectCursorignore: Whether to read `.cursorignore`.
+	/// - Returns: A new instance that the caller may extend. Missing ignore
+	///   files are skipped, and if `path` cannot be opened as a directory the
+	///   result holds only the built-in and global defaults.
+	/// - Throws: An error if an ignore file exists but cannot be read or is not
+	///   UTF-8.
 	public func getIgnoreRules(
 		for path: String,
 		respectGitignore: Bool = true,
@@ -234,6 +258,13 @@ public actor IgnoreRulesManager {
 	/// Asynchronously compile a `.gitignore` / `.repo_ignore` file.
 	/// The first caller starts the compilation task; subsequent callers await
 	/// the same task, ensuring the file is compiled exactly once.
+	/// A changed file is compiled again, and a failure is not cached.
+	///
+	/// The patterns are compiled as if the file were in the root. For a nested
+	/// ignore file, read the text and use
+	/// ``GitignoreCompiler/compile(content:directoryPath:)`` instead.
+	///
+	/// - Throws: An error if the file cannot be read as UTF-8.
 	public func compiledIgnoreFile(at url: URL) async throws -> CompiledIgnoreRules {
 		guard let key = fileMetaKey(for: url) else { return try compileIgnoreFile(at: url) }
 		
@@ -274,7 +305,9 @@ public actor IgnoreRulesManager {
 		}
 	}
 
-	/// Synchronous compatibility entry point. Reads the current file directly.
+	/// Synchronous compatibility entry point. Reads the current file directly,
+	/// bypassing the cache. Like ``compiledIgnoreFile(at:)``, it treats the file
+	/// as a root ignore file and throws if it cannot be read as UTF-8.
 	public func compileIgnoreFile(at url: URL) throws -> CompiledIgnoreRules {
 		let content = try String(contentsOf: url, encoding: .utf8)
 		return GitignoreCompiler.compile(content: content)

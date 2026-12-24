@@ -3,6 +3,22 @@ import Synchronization
 
 /// Holds multiple "layers" of compiled patterns (from .gitignore, .repo_ignore, etc.), combined.
 ///
+/// Every path passed in is relative to one root the caller picks, usually the
+/// workspace folder, with `/` separators. This type never touches the disk, so
+/// the caller also says whether each path is a directory. Paths are not
+/// standardized: resolve `.` and `..` first.
+///
+/// Layers are searched from the most recently added to the oldest, and within
+/// a layer from the last line to the first. The first pattern that matches
+/// decides, so a later `!pattern` overrides an earlier exclusion.
+///
+/// A query answers for the given path only. It does not first ask whether a
+/// parent directory was excluded, so with `/cache/` in a parent layer and
+/// `!keep.txt` in a layer scoped to `cache`, `cache/keep.txt` is reported as
+/// not ignored even though `cache` is. Either walk top-down and skip ignored
+/// directories, or ask ``HierarchicalIgnoreEvaluator``, which checks each
+/// parent for you.
+///
 /// `Sendable` because every piece of mutable state (the chain tail and the
 /// memoized snapshot) lives inside a single `Mutex`, and the chain itself is
 /// built from deeply immutable `RulesNode`s. Instances are routinely handed
@@ -78,7 +94,9 @@ public final class IgnoreRules: Sendable {
 
 	// MARK: - Initialisers
 
-	/// Creates a new instance that starts with the shared default ignore layer.
+	/// Creates a new instance that starts with the shared default ignore layer
+	/// (`.git`, `.svn`, `.DS_Store`, `Thumbs.db`). Layers added later can
+	/// override it.
 	public init() {
 		self.state = Mutex(State(tail: IgnoreRules.baseNode, cachedSnapshot: nil))
 	}
@@ -92,9 +110,19 @@ public final class IgnoreRules: Sendable {
 	
 	/// Adds an ignore file as a new *highest-priority* layer.
 	///
-	/// The `priority` parameter is retained for API compatibility; current
-	/// implementation always appends, which fulfils all existing call-sites
-	/// where `priority` is monotonically increasing.
+	/// Add the root file first and the most deeply nested file last. To keep
+	/// the parent's rules usable for sibling directories, add nested files to a
+	/// ``clone()`` rather than to the parent instance.
+	///
+	/// - Parameters:
+	///   - content: The text of the ignore file. Blank lines and comments add
+	///     no pattern.
+	///   - priority: Has no effect; call order alone sets precedence. The
+	///     parameter is retained for API compatibility.
+	///   - directoryPath: The directory containing the ignore file, relative to
+	///     the same root as the paths you query and without a leading slash.
+	///     The default, an empty string, means the root itself. Patterns apply
+	///     only below this directory, and glob characters in it are literal.
 	public func addIgnoreFile(content: String, priority: Int, directoryPath: String = "") {
 		let compiled = GitignoreCompiler.compile(content: content, directoryPath: directoryPath)
 		state.withLock { state in
@@ -106,6 +134,16 @@ public final class IgnoreRules: Sendable {
 	/// Return `true` if, after consulting all layers from highest to lowest,
 	/// the path should be ignored.  (String-based entry point – kept for
 	/// backward compatibility, now delegates to the component-based fast path.)
+	///
+	/// `false` does not mean the file is visible: an excluded parent directory
+	/// is not taken into account. See the type's overview.
+	///
+	/// - Parameters:
+	///   - relativePath: The path from the root, even when the deciding rule
+	///     comes from a nested ignore file.
+	///   - isDirectory: Whether the path itself is a directory. A pattern such
+	///     as `build/` matches `build` only when this is `true`; it matches
+	///     paths inside `build` either way.
 	public func isIgnored(relativePath: String, isDirectory: Bool) -> Bool {
 		let comps = relativePath.split(separator: "/")
 		return matchOutcome(relativePathComponents: comps, isDirectory: isDirectory) == .ignore
@@ -120,6 +158,10 @@ public final class IgnoreRules: Sendable {
 	/// Returns the highest-priority match outcome for the given path, or nil if
 	/// no pattern matches. This is used by hierarchical evaluators that need to
 	/// understand whether a match was produced by an ignore or negation rule.
+	///
+	/// "No match" is always `nil` here, never
+	/// ``CompiledIgnoreRules/MatchOutcome/noMatch``. `nil` lets a verdict on a
+	/// parent directory stand; `.allow` overrides it.
 	public func matchOutcome(relativePathComponents comps: [Substring], isDirectory: Bool) -> CompiledIgnoreRules.MatchOutcome? {
 		var node: RulesNode? = tail
 		while let current = node {
@@ -133,7 +175,8 @@ public final class IgnoreRules: Sendable {
 		return nil
 	}
 	
-	/// Fast aggregate check used by directory traversal code.
+	/// Fast aggregate check used by directory traversal code. `true` if any
+	/// layer contains a `!pattern`.
 	public func hasAnyNegativePatterns() -> Bool {
 		return tail.hasNegative
 	}
@@ -169,6 +212,11 @@ public final class IgnoreRules: Sendable {
 	
 	/// Returns true if any negative rule requires us to keep scanning the
 	/// directory located at `path` (relative to the repository root).
+	///
+	/// This is a conservative scanning hint, not a verdict. `true` means a
+	/// negation names something that could be inside `path`; check each child
+	/// before showing it. Slash-free negations in a root ignore file, such as
+	/// `!keep.txt`, could match anywhere and produce no hint.
 	public func requiresTraversal(for path: String) -> Bool {
 		let tail = self.tail
 		#if DEBUG
@@ -203,11 +251,16 @@ public final class IgnoreRules: Sendable {
 		return false
 	}
 
+	/// Counts of the traversal hints that ``requiresTraversal(for:)`` consults,
+	/// across all layers. Intended for performance diagnostics.
 	public var traversalDiagnostics: NegationTraversalDiagnostics {
 		tail.traversalDiagnostics
 	}
 	
 	/// Returns a shallow clone that *shares* all rule layers with the original.
+	///
+	/// Layers added afterwards to either instance do not affect the other, so
+	/// this is how to derive a nested directory's rules from its parent's.
 	public func clone() -> IgnoreRules {
 		return IgnoreRules(tail: tail)
 	}
@@ -228,7 +281,8 @@ public final class IgnoreRules: Sendable {
 	}
 
 
-	/// Immutable snapshot safe to send off-actor.
+	/// Immutable snapshot safe to send off-actor. Layers added later do not
+	/// appear in it.
 	public func snapshot() -> IgnoreRulesSnapshot {
 		state.withLock { state in
 			if let cached = state.cachedSnapshot {
@@ -274,11 +328,18 @@ public final class IgnoreRules: Sendable {
 	}()
 }
 
+/// The layers of an ``IgnoreRules`` at the moment ``IgnoreRules/snapshot()``
+/// was called.
+///
+/// Queries take the same root-relative paths, use the same precedence and have
+/// the same limit as on `IgnoreRules`: an excluded parent directory is not
+/// taken into account.
 public struct IgnoreRulesSnapshot: Sendable {
 	fileprivate let layers: [CompiledIgnoreRules]
 	private let hasNegative: Bool
 	private let traversalPrefixes: Set<String>
 	private let traversalPatterns: Set<NegationTraversalPattern>
+	/// See ``IgnoreRules/traversalDiagnostics``.
 	public let traversalDiagnostics: NegationTraversalDiagnostics
 
 	fileprivate init(
@@ -295,15 +356,18 @@ public struct IgnoreRulesSnapshot: Sendable {
 		self.traversalDiagnostics = traversalDiagnostics
 	}
 
+	/// See ``IgnoreRules/isIgnored(relativePath:isDirectory:)``.
 	public func isIgnored(relativePath: String, isDirectory: Bool) -> Bool {
 		let comps = relativePath.split(separator: "/")
 		return matchOutcome(relativePathComponents: comps, isDirectory: isDirectory) == .ignore
 	}
 
+	/// See ``IgnoreRules/isIgnored(relativePathComponents:isDirectory:)``.
 	public func isIgnored(relativePathComponents comps: [Substring], isDirectory: Bool) -> Bool {
 		return matchOutcome(relativePathComponents: comps, isDirectory: isDirectory) == .ignore
 	}
 
+	/// See ``IgnoreRules/matchOutcome(relativePathComponents:isDirectory:)``.
 	public func matchOutcome(
 		relativePathComponents comps: [Substring],
 		isDirectory: Bool
@@ -318,10 +382,12 @@ public struct IgnoreRulesSnapshot: Sendable {
 		return nil
 	}
 
+	/// See ``IgnoreRules/hasAnyNegativePatterns()``.
 	public func hasAnyNegativePatterns() -> Bool {
 		return hasNegative
 	}
 
+	/// See ``IgnoreRules/requiresTraversal(for:)``.
 	public func requiresTraversal(for path: String) -> Bool {
 		#if DEBUG
 		let recordIgnoreMetrics = IgnoreDebugMetricsRecorder.isRecordingEnabled
@@ -360,6 +426,10 @@ public extension IgnoreRules {
 	/// Appends a **pre-compiled** layer as the new highest-priority node.
 	/// This avoids recompiling the same file multiple times when the caller
 	/// already has a `CompiledIgnoreRules` instance.
+	///
+	/// The layer keeps the directory scope it was compiled with. For a nested
+	/// file, pass its directory to
+	/// ``GitignoreCompiler/compile(content:directoryPath:)``.
 	func addCompiledLayer(_ compiled: CompiledIgnoreRules) {
 		state.withLock { state in
 			state.cachedSnapshot = nil
