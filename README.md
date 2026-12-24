@@ -132,6 +132,50 @@ func watch(_ root: URL) async throws {
 }
 ```
 
+### Nested ignore files
+
+An exception in a nested ignore file works only if the parent rule leaves the directory itself
+open. `/cache/` excludes the directory, so `cache/.gitignore` is never consulted. `/cache/*`
+excludes only the contents, so that file can bring something back:
+
+```swift
+import WorkspaceIgnore
+
+// Tree: cache/.gitignore (contains "!keep.txt"), cache/keep.txt, cache/drop.txt, logs/keep.txt
+func isIgnored(_ path: String, rootIgnore: String) async throws -> Bool {
+    let root = IgnoreRules()
+    root.addIgnoreFile(content: rootIgnore, priority: 1)
+
+    let cache = root.clone()  // inherit the root rules, then add the nested layer
+    cache.addIgnoreFile(content: "!keep.txt", priority: 2, directoryPath: "cache")
+
+    let evaluator = HierarchicalIgnoreEvaluator(
+        rulesProvider: CachedRulesProvider(cache: ["cache": cache], rootRules: root)
+    )
+    return try await evaluator.isIgnored(relativePath: path, isDirectory: false)
+}
+```
+
+| Path | `rootIgnore: "/cache/\n/logs/"` | `rootIgnore: "/cache/*\n/logs/*"` |
+|---|---|---|
+| `cache/keep.txt` | ignored | **not ignored** |
+| `cache/drop.txt` | ignored | ignored |
+| `logs/keep.txt` | ignored | ignored (outside the nested file's scope) |
+
+To match a path, supply:
+
+- **The path**, relative to one root, and whether it is a directory. Paths stay root-relative even
+  for rules from a nested file.
+- **The nested file's directory** as `directoryPath`, relative to the same root.
+- **Layers in order**, root first. The most recently added layer with a match decides, by its last
+  matching line; the `priority` value has no effect.
+- **Rules for each directory you query.** `CachedRulesProvider` uses the root rules for a directory
+  that is not in its cache, so pass a `fallbackProvider` or add entries for deeper directories.
+
+`IgnoreRules.isIgnored` checks one path without looking at its parents. Use it when walking
+top-down and skipping ignored directories, as `visibleFiles` does above; use
+`HierarchicalIgnoreEvaluator` to test a path on its own.
+
 ## Requirements
 
 - Swift tools 6.3; every Swift target builds in Swift 6 language mode with strict concurrency.

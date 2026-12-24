@@ -3,6 +3,16 @@ import Foundation
 /// Evaluates paths against a hierarchy of ignore rules, checking each prefix
 /// to ensure parent directories that are ignored also ignore their children.
 ///
+/// Use this to test a single path. For each prefix it asks the provider for the
+/// rules of the directory containing that prefix. Once a directory is ignored,
+/// ignore files inside it are not consulted, so a parent's `/cache/` cannot be
+/// undone by `cache/.gitignore`, while `/cache/*` leaves `cache` itself open
+/// and lets that file re-include direct children.
+///
+/// Negations already in the rules that excluded the directory still apply to
+/// paths below it. Git is stricter: it never re-includes a path whose parent
+/// directory is excluded.
+///
 /// `@unchecked Sendable`, with the following invariant:
 ///
 /// - The evaluator contributes **no mutable state of its own**. It has exactly
@@ -28,23 +38,33 @@ public final class HierarchicalIgnoreEvaluator: @unchecked Sendable {
     /// A provider of ignore rules for a given directory path
     public protocol RulesProvider {
         /// Get the effective ignore rules for a directory
+        ///
+        /// Return the whole chain: the parent directory's rules plus a layer for
+        /// each ignore file in this directory. If it has none, return the
+        /// parent's rules. The evaluator does not merge anything itself. May be
+        /// called concurrently.
         /// - Parameters:
         ///   - directoryPath: The relative path to the directory (empty string for root)
         /// - Returns: The ignore rules that apply at this directory level
+        /// - Throws: Any error; the evaluator rethrows it to its caller.
         func rulesForDirectory(_ directoryPath: String) async throws -> IgnoreRules
     }
     
     private let rulesProvider: RulesProvider
     
+    /// Creates an evaluator that keeps a strong reference to `rulesProvider`.
+    /// Nothing is cached between queries, so caching is up to the provider.
     public init(rulesProvider: RulesProvider) {
         self.rulesProvider = rulesProvider
     }
     
     /// Check if a path is ignored, considering all parent directories
     /// - Parameters:
-    ///   - relativePath: The relative path to check
+    ///   - relativePath: The path to check, relative to the root
     ///   - isDirectory: Whether the final component is a directory
-    /// - Returns: true if the path or any parent directory is ignored
+    /// - Returns: true if the path is ignored, or a parent directory is and no
+    ///   negation re-includes the path. An empty path is never ignored.
+    /// - Throws: Any error from the rules provider.
     public func isIgnored(relativePath: String, isDirectory: Bool) async throws -> Bool {
         let components = relativePath.split(separator: "/").map(String.init)
         return try await isIgnored(components: components, isDirectory: isDirectory)
@@ -52,9 +72,11 @@ public final class HierarchicalIgnoreEvaluator: @unchecked Sendable {
     
     /// Check if a path is ignored, considering all parent directories
     /// - Parameters:
-    ///   - components: Pre-split path components
-    ///   - isDirectory: Whether the final component is a directory
-    /// - Returns: true if the path or any parent directory is ignored
+    ///   - components: Pre-split path components, starting at the root
+    ///   - finalIsDirectory: Whether the final component is a directory
+    /// - Returns: true if the path is ignored, or a parent directory is and no
+    ///   negation re-includes the path. An empty array is never ignored.
+    /// - Throws: Any error from the rules provider.
 	public func isIgnored(components: [String], isDirectory finalIsDirectory: Bool) async throws -> Bool {
 		guard !components.isEmpty else {
 			return false
@@ -118,11 +140,24 @@ public final class HierarchicalIgnoreEvaluator: @unchecked Sendable {
 }
 
 /// A simple rules provider that uses a cache and fallback
+///
+/// Directories are looked up by exact path. One that is missing from the cache
+/// does *not* inherit from its nearest cached parent: it gets the fallback's
+/// answer, or the root rules if there is no fallback. Supply an entry for every
+/// directory below a nested ignore file that you will query, or a fallback that
+/// works out the inherited rules.
 public final class CachedRulesProvider: HierarchicalIgnoreEvaluator.RulesProvider {
     private let cache: [String: IgnoreRules]
     private let rootRules: IgnoreRules
     private let fallbackProvider: ((String) async throws -> IgnoreRules)?
     
+    /// - Parameters:
+    ///   - cache: Effective rules keyed by root-relative directory path. An
+    ///     entry for the empty string takes precedence over `rootRules`.
+    ///   - rootRules: The rules for the root directory.
+    ///   - fallbackProvider: Called for each uncached directory other than the
+    ///     root. Its results are not stored. It must be safe to call
+    ///     concurrently if the evaluator is shared.
     public init(
         cache: [String: IgnoreRules],
         rootRules: IgnoreRules,

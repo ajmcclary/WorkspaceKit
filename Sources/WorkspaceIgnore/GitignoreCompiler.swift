@@ -392,6 +392,7 @@ public struct GitPattern: Sendable {
 	public let isNegation: Bool
 	
 	/// If true, pattern must match only directories (like trailing slash in Git).
+	/// Everything inside a matching directory matches too.
 	public let directoryOnly: Bool
 	
 	/// If true, pattern is anchored to the ignore-file directory.
@@ -522,11 +523,17 @@ public struct CompiledIgnoreRules: Sendable {
 	/// Each entry is one pattern line, in order of appearance in file.
 	/// (Later lines have higher precedence when we do the final check.)
 	private let patterns: [GitPattern]
+	/// Root-relative directories that a scan must enter to reach something a
+	/// negation in this layer could re-include.
 	public let negationTraversalPrefixes: Set<String>
+	/// Like ``negationTraversalPrefixes``, for negations whose directories
+	/// contain wildcards.
 	public let negationTraversalPatterns: Set<NegationTraversalPattern>
+	/// Counts of this layer's traversal hints, for performance diagnostics.
 	public let traversalDiagnostics: NegationTraversalDiagnostics
 	
-	/// Quick check for whether this compiled layer contains any active pattern.
+	/// The number of patterns in this layer, negations included. Blank lines
+	/// and comments are not counted.
 	public var activePatternCount: Int {
 		patterns.count
 	}
@@ -546,6 +553,10 @@ public struct CompiledIgnoreRules: Sendable {
 		case noMatch
 	}
 	
+	/// Creates a layer from already parsed patterns. Most callers should use
+	/// ``GitignoreCompiler/compile(content:directoryPath:)``, which also derives
+	/// the traversal hints; with the defaults here, ``requiresTraversal(for:)``
+	/// is always `false`, even if `patterns` contains negations.
 	public init(
 		patterns: [GitPattern],
 		negationTraversalPrefixes: Set<String> = [],
@@ -561,10 +572,15 @@ public struct CompiledIgnoreRules: Sendable {
 	/// Evaluate this layer and return the first deciding pattern (searching from
 	/// last to first, mirroring Git’s precedence rules).
 	///
-	/// - Parameters:
-	///   - path: The path to test, relative to the repository root.
-	///   - isDirectory: Whether the path represents a directory.
+	/// The answer covers this layer and this path only: other layers and
+	/// excluded parent directories are the caller's concern.
+	///
 	/// Primary implementation - components-based to avoid repeated splits
+	///
+	/// - Parameters:
+	///   - components: The path to test, relative to the repository root and
+	///     split at `/`. Stays root-relative for a nested file's layer.
+	///   - isDirectory: Whether the path represents a directory.
 	public func outcome(for components: [Substring], isDirectory: Bool) -> MatchOutcome {
 		let path = components.joined(separator: "/")
 		#if DEBUG
@@ -619,7 +635,8 @@ public struct CompiledIgnoreRules: Sendable {
 		return .noMatch
 	}
 	
-	/// String-based convenience wrapper
+	/// String-based convenience wrapper. `path` is relative to the repository
+	/// root, not to the directory the layer was compiled for.
 	public func outcome(for path: String, isDirectory: Bool) -> MatchOutcome {
 		// Handle empty path - gitignore semantics: only ** matches empty path
 		guard !path.isEmpty else {
@@ -926,9 +943,25 @@ public struct CompiledIgnoreRules: Sendable {
 
 // MARK: - The Compiler
 
+/// Turns the text of an ignore file into a ``CompiledIgnoreRules`` layer.
 public final class GitignoreCompiler {
 	/// Given the raw text of a `.gitignore` (or similar) file, parse out lines
 	/// into a `CompiledIgnoreRules` object with full negative/positive pattern logic.
+	///
+	/// A pattern with a leading or inner slash is anchored to `directoryPath`.
+	/// Any other pattern matches at every depth below it. A trailing slash
+	/// limits the pattern to directories and does not anchor it. Choose between
+	/// `cache/`, which excludes the directory, and `cache/*`, which excludes its
+	/// contents, by whether an ignore file inside `cache` should be able to
+	/// re-include something.
+	///
+	/// Compilation does not throw. Blank lines and comments are skipped.
+	///
+	/// - Parameters:
+	///   - content: The text of the ignore file.
+	///   - directoryPath: The directory containing the ignore file, relative to
+	///     the root that queried paths are relative to and without a leading
+	///     slash. The default, an empty string, means the root itself.
 	public static func compile(content: String, directoryPath: String = "") -> CompiledIgnoreRules {
 		let lines = content.components(separatedBy: .newlines)
 		var patterns = [GitPattern]()
